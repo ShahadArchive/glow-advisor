@@ -74,7 +74,7 @@ for primary, secondary, tertiary, names, (lo, hi), ingredients in CATALOG:
             })
             pid += 1
 
-out = Path(__file__).parent / "data" / "products.csv"
+out = Path(__file__).parent / "data" / "sample_products.csv"
 out.parent.mkdir(exist_ok=True)
 pd.DataFrame(rows).to_csv(out, index=False)
 print(f"Wrote {len(rows)} sample products to {out}")

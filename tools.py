@@ -5,6 +5,7 @@ The model never sees the whole dataset. It decides WHICH tool to call and with
 WHAT arguments; these functions run locally and return a small JSON result.
 """
 import ast
+import warnings
 
 import pandas as pd
 
@@ -24,7 +25,9 @@ def _parse_list(value):
     if not isinstance(value, str) or not value.strip():
         return []
     try:
-        parsed = ast.literal_eval(value)
+        with warnings.catch_warnings():   # some ingredient texts contain stray backslashes
+            warnings.simplefilter("ignore", SyntaxWarning)
+            parsed = ast.literal_eval(value)
         return [str(x) for x in parsed] if isinstance(parsed, (list, tuple)) else [str(parsed)]
     except (ValueError, SyntaxError):
         return [part.strip() for part in value.split(",") if part.strip()]
@@ -72,26 +75,51 @@ def _summary(row) -> dict:
         "rating": round(float(row["rating"]), 2),
         "reviews": int(row["reviews"]),
         "weighted_rating": float(row["weighted_rating"]),
-        "good_for": [h.replace("Good for: ", "") for h in row["highlights"] if h.startswith("Good for:")],
+        "good_for": [h.replace("Good for: ", "") for h in row["highlights"]
+                     if h.startswith(("Good for:", "Best for"))],
     }
 
 
 # ---------------------------------------------------------------- tools
+def _category_mask(df, category):
+    """Prefer an exact category name (Moisturizers -> face moisturizers, not hand creams),
+    from the most specific level up; fall back to a partial match."""
+    for col in ["tertiary_category", "secondary_category", "primary_category"]:
+        exact = df[col].fillna("").str.lower() == category.lower()
+        if exact.any():
+            return exact
+    return (_contains(df["primary_category"], category)
+            | _contains(df["secondary_category"], category)
+            | _contains(df["tertiary_category"], category))
+
+
+# Words that mark a skin type in the "highlights" tags, e.g. "Best for Oily, Combo, Normal Skin"
+# or "Good for: Dryness" (real Sephora data) and "Good for: Dry Skin" (sample data).
+SKIN_WORDS = {"dry": ["dry"], "oily": ["oily", "oil free"], "combination": ["combo", "combination"],
+              "normal": ["normal"], "sensitive": ["sensitive", "hypoallergenic", "fragrance free"]}
+
+
+def _fits_skin(highlights, skin_type):
+    words = SKIN_WORDS.get(skin_type.lower().replace(" skin", "").strip(), [skin_type.lower()])
+    for h in highlights:
+        low = h.lower()
+        tagged = low.startswith(("good for:", "best for")) or low in ("oil free", "hypoallergenic", "fragrance free")
+        if tagged and any(w in low for w in words):
+            return True
+    return False
+
+
 def search_products(df, query=None, category=None, skin_type=None, max_price_sar=None,
                     min_rating=None, min_reviews=None, sort_by="best", limit=5):
     result = df
     if category:
-        mask = (_contains(result["primary_category"], category)
-                | _contains(result["secondary_category"], category)
-                | _contains(result["tertiary_category"], category))
-        result = result[mask]
+        result = result[_category_mask(result, category)]
     if query:
         text = (result["product_name"] + " " + result["brand_name"] + " "
                 + result["ingredients"].apply(" ".join))
         result = result[_contains(text, query)]
     if skin_type:
-        result = result[result["highlights"].apply(
-            lambda hs: any(h.startswith("Good for:") and skin_type.lower() in h.lower() for h in hs))]
+        result = result[result["highlights"].apply(lambda hs: _fits_skin(hs, skin_type))]
     if max_price_sar is not None:
         result = result[result["price_sar"] <= float(max_price_sar)]
     if min_rating is not None:
@@ -134,10 +162,7 @@ def compare_products(df, product_ids):
 
 
 def category_insights(df, category):
-    mask = (_contains(df["primary_category"], category)
-            | _contains(df["secondary_category"], category)
-            | _contains(df["tertiary_category"], category))
-    sub = df[mask]
+    sub = df[_category_mask(df, category)]
     if sub.empty:
         return {"error": f"No products in category '{category}'",
                 "available_categories": sorted(df["tertiary_category"].dropna().unique().tolist())}
@@ -146,7 +171,11 @@ def category_insights(df, category):
                  .agg(products=("product_id", "count"),
                       avg_rating=("rating", "mean"),
                       avg_price_sar=("price_sar", "mean"))
-                 .round(2).sort_values("avg_rating", ascending=False))
+                 .round(2))
+    # Brands with several products in the category say more than a single 5-star item.
+    if (brands["products"] >= 3).sum() >= 3:
+        brands = brands[brands["products"] >= 3]
+    brands = brands.sort_values("avg_rating", ascending=False)
     corr = sub["price_sar"].corr(sub["rating"]) if len(sub) > 2 else None
     return {
         "category": category,

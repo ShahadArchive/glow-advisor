@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent import BeautyAgent  # noqa: E402
 from tools import load_products, run_tool  # noqa: E402
 
-DF = load_products(Path(__file__).resolve().parent.parent / "data" / "products.csv")
+DF = load_products(Path(__file__).resolve().parent.parent / "data" / "sample_products.csv")
 
 
 def test_search_filters():
@@ -90,3 +90,24 @@ def test_app_loads():
     at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py")).run(timeout=30)
     assert not at.exception
     assert at.title[0].value == "💄 Glow Advisor"
+
+
+def test_server_key_is_not_sent_to_the_page(monkeypatch):
+    """With a server key set, the page must not contain it (public deploy safety)."""
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-test-key-123")
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py")).run(timeout=30)
+    assert not at.exception
+    assert all(t.value != "secret-test-key-123" for t in at.text_input)
+
+
+def test_real_sephora_data():
+    """The real Kaggle file loads and the main searches return products."""
+    real = Path(__file__).resolve().parent.parent / "data" / "products.csv"
+    df = load_products(real)
+    assert len(df) > 5000
+    for skin in ["Dry", "Oily", "Combination", "Sensitive"]:
+        res = run_tool(df, "search_products", {"category": "Moisturizers", "skin_type": skin})
+        assert res["total_matches"] > 0, skin
+        assert all(p["category"] == "Moisturizers" for p in res["products"])
+    assert run_tool(df, "search_products", {"category": "Face Sunscreen", "skin_type": "Oily"})["total_matches"] > 0

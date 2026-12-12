@@ -30,6 +30,17 @@ EXAMPLES = [
 ]
 
 
+def get_server_key():
+    """Key from an environment variable (local .env / setx) or Streamlit Cloud secrets."""
+    key = os.getenv("GEMINI_API_KEY", "")
+    if not key:
+        try:
+            key = st.secrets.get("GEMINI_API_KEY", "")
+        except Exception:  # no secrets file locally
+            key = ""
+    return key
+
+
 @st.cache_data
 def get_data(file_bytes=None):
     if file_bytes is not None:
@@ -41,9 +52,16 @@ def get_data(file_bytes=None):
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("⚙️ الإعدادات")
-    api_key = st.text_input("Gemini API key (مجاني)", type="password",
-                            value=os.getenv("GEMINI_API_KEY", ""),
-                            help="من aistudio.google.com/apikey — لا تشاركين المفتاح مع أحد")
+    # The owner's key stays on the server: it is never sent to the page,
+    # so visitors of the public app can't read it from the password box.
+    server_key = get_server_key()
+    if server_key:
+        st.caption("✅ مفتاح Gemini مضبوط من الخادم")
+        own_key = st.text_input("مفتاحك الخاص (اختياري)", type="password")
+    else:
+        own_key = st.text_input("Gemini API key (مجاني)", type="password",
+                                help="من aistudio.google.com/apikey — لا تشاركين المفتاح مع أحد")
+    api_key = own_key or server_key
     model = st.text_input("Model", value=DEFAULT_MODEL)
     uploaded = st.file_uploader("ملف بيانات (اختياري)", type="csv",
                                 help="مثلاً product_info.csv من بيانات Sephora على Kaggle")
